@@ -1,0 +1,301 @@
+# ============================================
+# APPROACH A: SEPARATE PACKAGES
+# For Porch v1alpha1
+# ============================================
+
+# ============================================
+# PACKAGE 1: network-intents
+# Location: networking-blueprints/network-intents/
+# ============================================
+
+---
+# File: Kptfile
+apiVersion: kpt.dev/v1
+kind: Kptfile
+metadata:
+  name: network-intents
+  annotations:
+    config.kubernetes.io/local-config: "true"
+info:
+  description: Network intents for 5G workloads
+  keywords:
+    - network-intents
+    - macvlan
+    - 5g
+pipeline:
+  mutators:
+    - image: gcr.io/kpt-fn/apply-setters:v0.2
+      configMap:
+        control-plane-range: "192.168.10.0/24"
+        control-plane-gateway: "192.168.10.1"
+        control-plane-vlan: "0"
+        user-plane-range: "192.168.20.0/24"
+        user-plane-gateway: "192.168.20.1"
+        user-plane-vlan: "0"
+        interface-name: "eth0"
+        mtu: "1500"
+        cni-type: "macvlan"
+        macvlan-mode: "bridge"
+        target-namespace: "default"
+
+---
+# File: network-intents.yaml
+apiVersion: nephio.org/v1alpha1
+kind: NetworkIntent
+metadata:
+  name: control-plane-intent
+  annotations:
+    config.kubernetes.io/local-config: "true"
+spec:
+  networkName: control-plane
+  interfaceType: macvlan # kpt-set: ${cni-type}
+  macvlanConfig:
+    mode: bridge # kpt-set: ${macvlan-mode}
+    master: eth0 # kpt-set: ${interface-name}
+  ipAllocation:
+    type: whereabouts
+    ranges:
+      - subnet: 192.168.10.0/24 # kpt-set: ${control-plane-range}
+        gateway: 192.168.10.1 # kpt-set: ${control-plane-gateway}
+        rangeStart: 192.168.10.10
+        rangeEnd: 192.168.10.250
+  vlanConfig:
+    vlanId: 0 # kpt-set: ${control-plane-vlan}
+  mtu: 1500 # kpt-set: ${mtu}
+  targetNamespace: default # kpt-set: ${target-namespace}
+
+---
+apiVersion: nephio.org/v1alpha1
+kind: NetworkIntent
+metadata:
+  name: user-plane-intent
+  annotations:
+    config.kubernetes.io/local-config: "true"
+spec:
+  networkName: user-plane
+  interfaceType: macvlan # kpt-set: ${cni-type}
+  macvlanConfig:
+    mode: bridge # kpt-set: ${macvlan-mode}
+    master: eth0 # kpt-set: ${interface-name}
+  ipAllocation:
+    type: whereabouts
+    ranges:
+      - subnet: 192.168.20.0/24 # kpt-set: ${user-plane-range}
+        gateway: 192.168.20.1 # kpt-set: ${user-plane-gateway}
+        rangeStart: 192.168.20.10
+        rangeEnd: 192.168.20.250
+  vlanConfig:
+    vlanId: 0 # kpt-set: ${user-plane-vlan}
+  mtu: 1500 # kpt-set: ${mtu}
+  targetNamespace: default # kpt-set: ${target-namespace}
+
+
+# ============================================
+# PACKAGE 2: nad-renderer
+# Location: networking-blueprints/nad-renderer/
+# ============================================
+
+---
+# File: Kptfile
+apiVersion: kpt.dev/v1
+kind: Kptfile
+metadata:
+  name: nad-renderer
+  annotations:
+    config.kubernetes.io/local-config: "true"
+info:
+  description: Renders NetworkAttachmentDefinitions from NetworkIntents
+  keywords:
+    - nad
+    - renderer
+    - networking
+pipeline:
+  mutators:
+    - image: gcr.io/kpt-fn/apply-setters:v0.2
+      configMap:
+        target-namespace: "default"
+
+---
+# File: nad-renderer-config.yaml
+apiVersion: fn.kptgen.dev/v1alpha1
+kind: NADRendererConfig
+metadata:
+  name: nad-renderer-config
+  annotations:
+    config.kubernetes.io/local-config: "true"
+spec:
+  defaultCNIType: macvlan
+  defaultIPAMType: whereabouts
+  namingTemplate: "{{ .NetworkName }}-net"
+  namespaceIsolation: true
+
+
+# ============================================
+# PACKAGE VARIANTS
+# Location: nephio-management-config/packagevariants/networking/
+# ============================================
+
+---
+# File: network-intents-my-core.yaml
+apiVersion: config.porch.kpt.dev/v1alpha1
+kind: PackageVariant
+metadata:
+  name: network-intents-my-core
+  namespace: default
+spec:
+  upstream:
+    repo: networking-blueprints
+    package: network-intents
+    revision: main
+  downstream:
+    repo: nephio-my-core
+    package: network-intents
+  adoption: adoptExisting
+  packageContext:
+    data:
+      cluster-name: my-core
+    repositoryRef:
+      name: nephio-my-core
+    removeLocalConfigResources: true
+  pipeline:
+    mutators:
+      - image: gcr.io/kpt-fn/apply-setters:v0.2
+        configMap:
+          control-plane-range: "192.168.10.0/24"
+          control-plane-gateway: "192.168.10.1"
+          control-plane-vlan: "0"
+          user-plane-range: "192.168.20.0/24"
+          user-plane-gateway: "192.168.20.1"
+          user-plane-vlan: "0"
+          interface-name: "eth0"
+          mtu: "1500"
+          cni-type: "macvlan"
+          macvlan-mode: "bridge"
+          target-namespace: "free5gc"
+
+---
+# File: nad-renderer-my-core.yaml
+apiVersion: config.porch.kpt.dev/v1alpha1
+kind: PackageVariant
+metadata:
+  name: nad-renderer-my-core
+  namespace: default
+spec:
+  upstream:
+    repo: networking-blueprints
+    package: nad-renderer
+    revision: main
+  downstream:
+    repo: nephio-my-core
+    package: nad-renderer
+  adoption: adoptExisting
+  packageContext:
+    data:
+      cluster-name: my-core
+    repositoryRef:
+      name: nephio-my-core
+    removeLocalConfigResources: true
+  injectors:
+    - name: network-intents
+      group: nephio.org
+      version: v1alpha1
+      kind: NetworkIntent
+  pipeline:
+    mutators:
+      - image: gcr.io/kpt-fn/apply-setters:v0.2
+        configMap:
+          target-namespace: "free5gc"
+      
+      - image: docker.io/nephio/nad-fn:v3.0.0
+        configPath: nad-renderer-config.yaml
+
+---
+# File: network-intents-my-ran.yaml
+apiVersion: config.porch.kpt.dev/v1alpha1
+kind: PackageVariant
+metadata:
+  name: network-intents-my-ran
+  namespace: default
+spec:
+  upstream:
+    repo: networking-blueprints
+    package: network-intents
+    revision: main
+  downstream:
+    repo: nephio-my-ran
+    package: network-intents
+  adoption: adoptExisting
+  packageContext:
+    data:
+      cluster-name: my-ran
+    repositoryRef:
+      name: nephio-my-ran
+    removeLocalConfigResources: true
+  pipeline:
+    mutators:
+      - image: gcr.io/kpt-fn/apply-setters:v0.2
+        configMap:
+          control-plane-range: "192.168.10.0/24"
+          control-plane-gateway: "192.168.10.1"
+          control-plane-vlan: "0"
+          user-plane-range: "192.168.20.0/24"
+          user-plane-gateway: "192.168.20.1"
+          user-plane-vlan: "0"
+          interface-name: "eth0"
+          mtu: "1500"
+          cni-type: "macvlan"
+          macvlan-mode: "bridge"
+          target-namespace: "openairinterface"
+
+---
+# File: nad-renderer-my-ran.yaml
+apiVersion: config.porch.kpt.dev/v1alpha1
+kind: PackageVariant
+metadata:
+  name: nad-renderer-my-ran
+  namespace: default
+spec:
+  upstream:
+    repo: networking-blueprints
+    package: nad-renderer
+    revision: main
+  downstream:
+    repo: nephio-my-ran
+    package: nad-renderer
+  adoption: adoptExisting
+  packageContext:
+    data:
+      cluster-name: my-ran
+    repositoryRef:
+      name: nephio-my-ran
+    removeLocalConfigResources: true
+  injectors:
+    - name: network-intents
+      group: nephio.org
+      version: v1alpha1
+      kind: NetworkIntent
+  pipeline:
+    mutators:
+      - image: gcr.io/kpt-fn/apply-setters:v0.2
+        configMap:
+          target-namespace: "openairinterface"
+      
+      - image: docker.io/nephio/nad-fn:v3.0.0
+        configPath: nad-renderer-config.yaml
+
+---
+# File: kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - network-intents-my-core.yaml
+  - nad-renderer-my-core.yaml
+  - network-intents-my-ran.yaml
+  - nad-renderer-my-ran.yaml
+# --- retain others: Multus and Whereabouts.
+commonLabels:
+  nephio.org/packagevariant-type: networking
+
+commonAnnotations:
+  nephio.org/description: "Network Intents and NAD Renderer PackageVariants"
